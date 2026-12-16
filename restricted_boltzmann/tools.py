@@ -10,8 +10,6 @@ import plotly.graph_objects as go
 import seaborn as sns
 from plotly.offline import plot
 
-warnings.filterwarnings("ignore", category=FutureWarning)
-
 
 class RBMReportGenerator:
     def __init__(self, folder_path: str = "reports") -> None:
@@ -186,7 +184,7 @@ class RBMReportGenerator:
         # Handle the single-sample correlation edge case
         if activations_clean.shape[0] > 1:
             fig_corr, ax = plt.subplots(figsize=(6, 5))
-            corr = np.corrcoef(activations_clean.T + 1e-9)
+            corr = np.corrcoef(activations_clean.T)
             sns.heatmap(
                 corr,
                 cmap="RdBu_r",
@@ -213,36 +211,43 @@ class RBMReportGenerator:
             corr_base64 = self._get_base64(fig_corr)
 
         sample_html = ""
-        for i in range(num_samples):
-            # Pad non-square samples to the nearest perfect square for display
-            padded_sample = self._pad_to_square(input_data[i])
-            side = int(np.sqrt(padded_sample.size))
+        with warnings.catch_warnings():
+            # Suppress FutureWarnings emitted by plotly when embedding divs
+            warnings.filterwarnings("ignore", category=FutureWarning)
+            for i in range(num_samples):
+                # Pad non-square samples to the nearest perfect square for display
+                padded_sample = self._pad_to_square(input_data[i])
+                side = int(np.sqrt(padded_sample.size))
 
-            fig_in = go.Figure(
-                data=go.Heatmap(
-                    z=padded_sample.reshape(side, side),
-                    colorscale="gray",
-                    showscale=False,
+                fig_in = go.Figure(
+                    data=go.Heatmap(
+                        z=padded_sample.reshape(side, side),
+                        colorscale="gray",
+                        showscale=False,
+                    )
                 )
-            )
-            fig_in.update_layout(
-                title=f"Sample {i+1}", height=250, margin=dict(t=30, b=0, l=0, r=0)
-            )
-            in_div = plot(fig_in, output_type="div", include_plotlyjs="cdn" if i == 0 else False)
+                fig_in.update_layout(
+                    title=f"Sample {i+1}", height=250, margin=dict(t=30, b=0, l=0, r=0)
+                )
+                in_div = plot(
+                    fig_in, output_type="div", include_plotlyjs="cdn" if i == 0 else False
+                )
 
-            fig_act = go.Figure(
-                data=go.Bar(y=activations_clean[i], marker_color=self.colors["primary"])
-            )
-            fig_act.update_layout(title="Activations", height=250, margin=dict(t=30, b=0, l=0, r=0))
-            act_div = plot(fig_act, output_type="div", include_plotlyjs=False)
+                fig_act = go.Figure(
+                    data=go.Bar(y=activations_clean[i], marker_color=self.colors["primary"])
+                )
+                fig_act.update_layout(
+                    title="Activations", height=250, margin=dict(t=30, b=0, l=0, r=0)
+                )
+                act_div = plot(fig_act, output_type="div", include_plotlyjs=False)
 
-            sample_html += f"""
-            <div class="sample-card">
-                <div class="sample-grid">
-                    {in_div}
-                    {act_div}
-                </div>
-            </div>"""
+                sample_html += f"""
+                <div class="sample-card">
+                    <div class="sample-grid">
+                        {in_div}
+                        {act_div}
+                    </div>
+                </div>"""
 
         html_template = f"""
         <!DOCTYPE html>
