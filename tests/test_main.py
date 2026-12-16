@@ -75,7 +75,7 @@ def test_save_load_roundtrip(trained_rbm, tmp_path):
     """save_model + load_model restore identical weights without manual dims.
 
     Uses pytest's tmp_path, which on Windows may contain non-ASCII
-    characters (usernames) — this exercises the ASCII-safe path conversion.
+    characters (usernames) this exercises the ASCII-safe path conversion.
     """
     checkpoint_dir = tmp_path / "ckpt"
     trained_rbm.save_model(str(checkpoint_dir))

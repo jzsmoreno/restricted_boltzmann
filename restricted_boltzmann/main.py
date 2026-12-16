@@ -218,6 +218,40 @@ class RestrictedBoltzmann:
             tf.cast(tf.equal(original_binary, reconstructed_binary), tf.float32)
         ).numpy()
 
+    def reconstruct(self, data: np.ndarray) -> np.ndarray:
+        """Reconstruct visible unit states from their hidden representation.
+
+        The visible data is encoded to hidden probabilities, then decoded
+        back to visible probabilities, which is the standard one-step
+        Gibbs reconstruction of an RBM.
+
+        Parameters
+        ----------
+        data : `np.ndarray`
+            Visible unit states of shape (n_samples, visible_units).
+
+        Returns
+        -------
+        reconstructed : `np.ndarray`
+            Reconstructed visible unit probabilities of the same shape.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been trained yet.
+        """
+        if self.W is None:
+            raise RuntimeError("Model has not been initialized yet. Call train() first.")
+        if data.shape[1] != self.W.shape[0]:
+            raise ValueError(
+                f"data has {data.shape[1]} features but the model expects "
+                f"{self.W.shape[0]}. Pass the same data the model was trained on."
+            )
+        v = tf.cast(data, tf.float32)
+        h_prob = tf.sigmoid(tf.matmul(v, self.W) + self.hb)
+        v_rec = tf.sigmoid(tf.matmul(h_prob, tf.transpose(self.W)) + self.vb)
+        return v_rec.numpy()
+
     def get_hidden_activations(
         self, data: Union[List[List[float]], tf.Tensor, np.ndarray]
     ) -> np.ndarray:
