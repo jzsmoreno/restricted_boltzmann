@@ -10,7 +10,7 @@ from sklearn.model_selection import train_test_split
 
 
 class RestrictedBoltzmann:
-    """A class that implements a Restricted Boltzmann Machine"""
+    """A class that implements a Restricted Boltzmann Machine."""
 
     def __init__(self) -> None:
         self.vb: Optional[Union[tf.Variable, None]] = None
@@ -20,7 +20,7 @@ class RestrictedBoltzmann:
         self.visible_units: Optional[Union[int, None]] = None
 
     def _sigmoid(self, x: Union[tf.Tensor, np.ndarray]) -> tf.Tensor:
-        """Computes the sigmoid function.
+        """Compute the sigmoid function.
 
         Parameters
         ----------
@@ -35,7 +35,7 @@ class RestrictedBoltzmann:
         return tf.nn.sigmoid(x)
 
     def _sample_h_given_v(self, v: Union[tf.Tensor, np.ndarray]) -> tf.Tensor:
-        """Samples hidden units given visible units.
+        """Sample hidden units given visible units.
 
         Parameters
         ----------
@@ -57,7 +57,7 @@ class RestrictedBoltzmann:
         )
 
     def _sample_v_given_h(self, h: Union[tf.Tensor, np.ndarray]) -> tf.Tensor:
-        """Samples visible units given hidden units.
+        """Sample visible units given hidden units.
 
         Parameters
         ----------
@@ -79,7 +79,7 @@ class RestrictedBoltzmann:
         )
 
     def _compute_free_energy(self, v: Union[tf.Tensor, np.ndarray]) -> tf.Tensor:
-        """Computes the free energy of the visible units.
+        """Compute the free energy of the visible units.
 
         Parameters
         ----------
@@ -101,7 +101,7 @@ class RestrictedBoltzmann:
     def _contrastive_divergence(
         self, v0: Union[tf.Tensor, np.ndarray]
     ) -> Tuple[tf.Tensor, tf.Tensor, tf.Tensor]:
-        """Performs contrastive divergence learning step.
+        """Perform contrastive divergence learning step.
 
         Parameters
         ----------
@@ -137,7 +137,7 @@ class RestrictedBoltzmann:
         original_data: Union[tf.Tensor, np.ndarray],
         reconstructed_data: Union[tf.Tensor, np.ndarray],
     ) -> float:
-        """Computes the reconstruction accuracy between original and reconstructed data.
+        """Compute the reconstruction accuracy between original and reconstructed data.
 
         Parameters
         ----------
@@ -477,14 +477,14 @@ class RestrictedBoltzmann:
             return 1.0 / (1.0 + np.exp(-x))
 
         def _random_individual() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-            """Creates a random individual encoding (W, vb, hb)."""
+            """Create a random individual encoding (W, vb, hb)."""
             W = np.random.randn(visible_units, hidden_units).astype(np.float32) * 0.2
             vb = np.ones(visible_units, dtype=np.float32) * 1e-6
             hb = np.ones(hidden_units, dtype=np.float32) * 1e-6
             return (W, vb, hb)
 
         def _warm_start_individual() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-            """Creates an individual by reusing the current model weights with
+            """Create an individual by reusing the current model weights with
             a small Gaussian variation added to each parameter.
 
             Returns
@@ -510,7 +510,7 @@ class RestrictedBoltzmann:
             return (W, vb, hb)
 
         def _fitness(individual: Tuple[np.ndarray, np.ndarray, np.ndarray]) -> float:
-            """Computes fitness as the inverse of reconstruction error."""
+            """Compute fitness as the inverse of reconstruction error."""
             W, vb, hb = individual
             # Temporarily assign individual's weights to the model
             self.W = tf.Variable(W)
@@ -525,7 +525,7 @@ class RestrictedBoltzmann:
             fitnesses: np.ndarray,
             k: int,
         ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-            """Selects the fittest individual from a random tournament."""
+            """Select the fittest individual from a random tournament."""
             idx = np.random.choice(len(population), size=k, replace=False)
             best = idx[np.argmax(fitnesses[idx])]
             return population[best]
@@ -547,7 +547,7 @@ class RestrictedBoltzmann:
         def _mutate(
             individual: Tuple[np.ndarray, np.ndarray, np.ndarray],
         ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-            """Applies Gaussian mutation to each gene with probability mutation_rate."""
+            """Apply Gaussian mutation to each gene with probability mutation_rate."""
             W, vb, hb = individual
             W = (
                 W
@@ -729,7 +729,7 @@ class RestrictedBoltzmann:
         ).numpy()
 
     def summary(self) -> None:
-        """Prints a detailed summary of the model architecture and parameters.
+        """Print a detailed summary of the model architecture and parameters.
 
         Displays layer types, shapes, parameter counts, and total model size.
         Prints "Model has not been initialized yet." if weights are not set.
@@ -777,7 +777,7 @@ class RestrictedBoltzmann:
         print("=" * 50)
 
     def plot_distributions(self, title: str = "Distributions of Weights and Biases") -> None:
-        """Plots histograms of weights and biases distributions.
+        """Plot histograms of weights and biases distributions.
 
         Parameters
         ----------
@@ -811,7 +811,7 @@ class RestrictedBoltzmann:
         plt.show()
 
     def apply_diversity_regularization(self, regularization_strength: float = 1e-6) -> tf.Tensor:
-        """Applies diversity regularization to encourage different hidden units to learn different features.
+        """Apply diversity regularization to encourage different hidden units to learn different features.
 
         Adds a penalty term that discourages hidden units from having similar activation patterns.
 
@@ -852,7 +852,7 @@ class RestrictedBoltzmann:
         return diversity_penalty
 
     def summarize_statistics(self) -> None:
-        """Prints summary statistics for weights and biases.
+        """Print summary statistics for weights and biases.
 
         Displays mean, standard deviation, and sparsity metrics for each component.
         Prints a formatted table with statistical summaries of the model parameters.

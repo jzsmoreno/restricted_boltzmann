@@ -27,7 +27,7 @@ class RBMReportGenerator:
         }
 
     def _get_base64(self, fig: plt.Figure, dpi: int = 120) -> str:
-        """Converts a matplotlib figure to a base64-encoded PNG string.
+        """Convert a matplotlib figure to a base64-encoded PNG string.
 
         Parameters
         ----------
@@ -47,7 +47,7 @@ class RBMReportGenerator:
         return base64.b64encode(buf.getvalue()).decode("utf-8")
 
     def _calc_sparsity(self, activations: np.ndarray, threshold: float = 1e-2) -> float:
-        """Calculates the percentage of neurons with near-zero activity.
+        """Calculate the percentage of neurons with near-zero activity.
 
         Parameters
         ----------
@@ -70,7 +70,7 @@ class RBMReportGenerator:
         input_data: np.ndarray,
         num_samples: int,
     ) -> int:
-        """Validates the inputs to the generate method.
+        """Validate the inputs to the generate method.
 
         Parameters
         ----------
@@ -117,7 +117,7 @@ class RBMReportGenerator:
         return min(num_samples, len(input_data))
 
     def _pad_to_square(self, sample: np.ndarray) -> np.ndarray:
-        """Pads a 1D sample to the nearest perfect square for image display.
+        """Pad a 1D sample to the nearest perfect square for image display.
 
         Parameters
         ----------
@@ -145,7 +145,7 @@ class RBMReportGenerator:
         filename: str = "rbm.html",
         num_samples: int = 8,
     ) -> None:
-        """Generates an interactive HTML report with RBM insights.
+        """Generate an interactive HTML report with RBM insights.
 
         Parameters
         ----------
