@@ -163,6 +163,30 @@ def test_generate_gibbs_gif(reporter):
     assert "Key Insights" in html
 
 
+def test_generate_all_gif_sections(reporter):
+    """Pipeline, CD-chain and contribution GIFs should all render."""
+    rng = np.random.default_rng(1)
+    weights = rng.normal(0, 0.5, (100, 6))
+    visible_bias = rng.normal(0, 0.2, 100)
+    hidden_bias = rng.normal(0, 0.1, 6)
+    data = (rng.random((20, 100)) > 0.9).astype(float)
+    reconstructed = 1 - data
+    reporter.generate(
+        rng.random((20, 6)),
+        data,
+        filename="test_all_gifs.html",
+        num_samples=2,
+        reconstructed_data=reconstructed,
+        weights=weights,
+        visible_bias=visible_bias,
+        hidden_bias=hidden_bias,
+    )
+    html = open(os.path.join(reporter.folder_path, "test_all_gifs.html"), encoding="utf-8").read()
+    for anchor in ("pipeline", "cd", "contribution", "traversal", "weight-flow", "sampling"):
+        assert f'id="{anchor}"' in html
+    assert html.count("data:image/gif;base64,") == 6
+
+
 def test_generate_reconstructed_shape_mismatch(reporter, activations):
     """Mismatched reconstructed_data shape should raise ValueError."""
     with pytest.raises(ValueError):

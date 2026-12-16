@@ -351,6 +351,203 @@ class RBMReportGenerator:
         )
         return base64.b64encode(buf.getvalue()).decode()
 
+    def _pipeline_gif(
+        self,
+        input_data: np.ndarray,
+        reconstructed_data: np.ndarray,
+        activations: np.ndarray,
+        n_samples: int = 2,
+    ) -> str:
+        """Animate the encoding/decoding pipeline: input -> hidden -> reconstruction.
+
+        For each sample, three frames are shown in sequence: the original
+        input, its hidden activation pattern, and the model's reconstruction.
+
+        Parameters
+        ----------
+        input_data : `np.ndarray`
+            Input samples of shape (n_samples, n_features).
+        reconstructed_data : `np.ndarray`
+            Model reconstructions of the same shape as `input_data`.
+        activations : `np.ndarray`
+            Hidden activations of shape (n_samples, n_hidden_units).
+        n_samples : `int`, optional
+            How many samples to run through the pipeline (default: 2).
+
+        Returns
+        -------
+        gif_base64 : `str`
+            Base64-encoded GIF image.
+        """
+        padded = self._pad_to_square(input_data[0])
+        side = int(np.sqrt(padded.size))
+        n_samples = min(n_samples, input_data.shape[0])
+
+        def to_frame(arr):
+            frame = np.zeros(side * side)
+            frame[: min(arr.size, side * side)] = arr[: side * side]
+            return frame.reshape(side, side)
+
+        images = []
+        for i in range(n_samples):
+            for phase, arr, title in (
+                ("Original", input_data[i], "Original input"),
+                ("Hidden", activations[i], "Hidden activations"),
+                ("Reconstructed", reconstructed_data[i], "Reconstruction"),
+            ):
+                frame = to_frame(arr)
+                fig, ax = plt.subplots(figsize=(2.4, 2.7), dpi=80)
+                ax.imshow(frame, cmap="gray" if phase != "Hidden" else "viridis", vmin=0)
+                ax.set_title(f"Sample {i} {title}", fontsize=9)
+                ax.axis("off")
+                fig.tight_layout(pad=0.2)
+                buf = io.BytesIO()
+                fig.savefig(buf, format="png")
+                plt.close(fig)
+                images.append(Image.open(buf).convert("P"))
+
+        buf = io.BytesIO()
+        images[0].save(
+            buf,
+            format="GIF",
+            save_all=True,
+            append_images=images[1:],
+            duration=900,
+            loop=0,
+        )
+        return base64.b64encode(buf.getvalue()).decode()
+
+    def _cd_gif(
+        self,
+        v0: np.ndarray,
+        weights: np.ndarray,
+        visible_bias: np.ndarray,
+        hidden_bias: np.ndarray,
+        n_steps: int = 12,
+        seed: int = 42,
+    ) -> str:
+        """Animate a contrastive-divergence chain starting from a data sample.
+
+        Frame 0 shows the real sample v0; subsequent frames show v_k after k
+        alternating Gibbs steps, illustrating how the chain moves from the
+        data distribution toward the model distribution.
+
+        Parameters
+        ----------
+        v0 : `np.ndarray`
+            Starting visible state of shape (n_features,).
+        weights : `np.ndarray`
+            Weight matrix of shape (n_features, n_hidden_units).
+        visible_bias : `np.ndarray`
+            Visible biases of shape (n_features,).
+        hidden_bias : `np.ndarray`
+            Hidden biases of shape (n_hidden_units,).
+        n_steps : `int`, optional
+            Number of Gibbs steps to show (default: 12).
+        seed : `int`, optional
+            Seed for reproducible sampling (default: 42).
+
+        Returns
+        -------
+        gif_base64 : `str`
+            Base64-encoded GIF image.
+        """
+        rng = np.random.default_rng(seed)
+        n_hidden = weights.shape[1]
+
+        padded = self._pad_to_square(v0)
+        side = int(np.sqrt(padded.size))
+
+        images = []
+        v = v0.astype(np.float32).copy()
+        for k in range(n_steps + 1):
+            frame = self._pad_to_square(v)[: side * side].reshape(side, side)
+            fig, ax = plt.subplots(figsize=(2.4, 2.7), dpi=80)
+            ax.imshow(frame, cmap="gray", vmin=0, vmax=1)
+            ax.set_title("Data sample v0" if k == 0 else f"CD step {k}", fontsize=9)
+            ax.axis("off")
+            fig.tight_layout(pad=0.2)
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png")
+            plt.close(fig)
+            images.append(Image.open(buf).convert("P"))
+
+            if k < n_steps:
+                h_prob = self._sigmoid(v @ weights + hidden_bias)
+                h = (rng.random(n_hidden) < h_prob).astype(np.float32)
+                v_prob = self._sigmoid(h @ weights.T + visible_bias)
+                v = (rng.random(v.shape[0]) < v_prob).astype(np.float32)
+
+        buf = io.BytesIO()
+        images[0].save(
+            buf,
+            format="GIF",
+            save_all=True,
+            append_images=images[1:],
+            duration=350,
+            loop=0,
+        )
+        return base64.b64encode(buf.getvalue()).decode()
+
+    def _contribution_gif(
+        self,
+        input_data: np.ndarray,
+        weights: np.ndarray,
+        max_units: int = 24,
+    ) -> str:
+        """Animate which visible pixels drive each hidden unit's activation.
+
+        For each hidden unit, the frame shows the positive part of its weight
+        column (the excitatory template) masked by the pixels that are active
+        in the sample the pixels actually contributing to its activation.
+
+        Parameters
+        ----------
+        input_data : `np.ndarray`
+            Input samples; the first one is used as the probe sample.
+        weights : `np.ndarray`
+            Weight matrix of shape (n_features, n_hidden_units).
+        max_units : `int`, optional
+            Maximum number of hidden units to display (default: 24).
+
+        Returns
+        -------
+        gif_base64 : `str`
+            Base64-encoded GIF image.
+        """
+        v = np.asarray(input_data[0], dtype=np.float64)
+        n_features, n_hidden = weights.shape
+        idx = np.linspace(0, n_hidden - 1, min(max_units, n_hidden)).astype(int)
+
+        padded = self._pad_to_square(v)
+        side = int(np.sqrt(padded.size))
+
+        images = []
+        for t in idx:
+            drive = np.clip(weights[:, t], 0, None) * (v > 0.5)
+            frame = self._pad_to_square(drive)[: side * side].reshape(side, side)
+            n_active = int(np.sum(drive > 0))
+            fig, ax = plt.subplots(figsize=(2.4, 2.7), dpi=80)
+            ax.imshow(frame, cmap="hot")
+            ax.set_title(f"Unit {t}: drive from {n_active} active pixel(s)", fontsize=9)
+            ax.axis("off")
+            fig.tight_layout(pad=0.2)
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png")
+            plt.close(fig)
+            images.append(Image.open(buf).convert("P"))
+
+        buf = io.BytesIO()
+        images[0].save(
+            buf,
+            format="GIF",
+            save_all=True,
+            append_images=images[1:],
+            duration=500,
+            loop=0,
+        )
+        return base64.b64encode(buf.getvalue()).decode()
+
     def generate(
         self,
         hidden_activations: np.ndarray,
@@ -522,6 +719,51 @@ class RBMReportGenerator:
                 <img src="data:image/gif;base64,{traversal_base64}" style="max-width:320px; display:block; margin:0 auto;">
             </div>"""
 
+        pipeline_section = ""
+        if reconstructed_data is not None and input_data.shape[0] >= 1:
+            pipeline_base64 = self._pipeline_gif(input_data, reconstructed_data, activations_clean)
+            pipeline_section = f"""
+            <div class="card" id="pipeline">
+                <h2>Encoding / Decoding Pipeline</h2>
+                <p style="color:#65676b; margin-top:-0.5rem;">
+                    For each sample: the original input is encoded into hidden
+                    activations, then decoded back into a reconstruction.
+                </p>
+                <img src="data:image/gif;base64,{pipeline_base64}" style="max-width:320px; display:block; margin:0 auto;">
+            </div>"""
+
+        cd_section = ""
+        if (
+            weights is not None
+            and visible_bias is not None
+            and hidden_bias is not None
+            and input_data.shape[0] >= 1
+        ):
+            cd_base64 = self._cd_gif(input_data[0], weights, visible_bias, hidden_bias)
+            cd_section = f"""
+            <div class="card" id="cd">
+                <h2>Contrastive Divergence Chain</h2>
+                <p style="color:#65676b; margin-top:-0.5rem;">
+                    Starting from a real data sample (v0), successive Gibbs steps
+                    move the visible state from the data distribution toward the
+                    model distribution the mechanism behind CD training.
+                </p>
+                <img src="data:image/gif;base64,{cd_base64}" style="max-width:320px; display:block; margin:0 auto;">
+            </div>"""
+
+        contribution_section = ""
+        if weights is not None and input_data.shape[0] >= 1:
+            contribution_base64 = self._contribution_gif(input_data, weights)
+            contribution_section = f"""
+            <div class="card" id="contribution">
+                <h2>Pixel Contribution per Hidden Unit</h2>
+                <p style="color:#65676b; margin-top:-0.5rem;">
+                    Bright pixels are those actively driving each hidden unit's
+                    activation (positive weights on lit-up input features).
+                </p>
+                <img src="data:image/gif;base64,{contribution_base64}" style="max-width:420px; display:block; margin:0 auto;">
+            </div>"""
+
         # Auto-generated key insights
         insights = []
         n_dead = int(np.sum(mean_act < 1e-2))
@@ -620,6 +862,11 @@ class RBMReportGenerator:
         sampling_nav = '<a href="#sampling">Sampling</a>' if gif_section else ""
         flow_nav = '<a href="#weight-flow">Activation Flow</a>' if weights_flow_section else ""
         traversal_nav = '<a href="#traversal">Traversal</a>' if traversal_section else ""
+        pipeline_nav = '<a href="#pipeline">Pipeline</a>' if pipeline_section else ""
+        cd_nav = '<a href="#cd">CD Chain</a>' if cd_section else ""
+        contribution_nav = (
+            '<a href="#contribution">Contribution</a>' if contribution_section else ""
+        )
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 
         html_template = f"""
@@ -656,7 +903,9 @@ class RBMReportGenerator:
                 .footer {{ text-align: center; color: var(--muted); font-size: 0.8rem; padding: 1rem 0 2rem; }}
                 .grid-2col {{ display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: 1.5rem; }}
                 .grid-2col .card {{ margin-bottom: 0; }}
-                @media (max-width: 900px) {{ .main-grid, .sample-grid, .grid-2col {{ grid-template-columns: 1fr; }} }}
+                .grid-3col {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.5rem; margin-bottom: 1.5rem; }}
+                .grid-3col .card {{ margin-bottom: 0; }}
+                @media (max-width: 900px) {{ .main-grid, .sample-grid, .grid-2col, .grid-3col {{ grid-template-columns: 1fr; }} }}
             </style>
         </head>
         <body>
@@ -669,6 +918,9 @@ class RBMReportGenerator:
                     {sampling_nav}
                     {flow_nav}
                     {traversal_nav}
+                    {pipeline_nav}
+                    {cd_nav}
+                    {contribution_nav}
                     <a href="#samples">Samples</a>
                 </span>
             </nav>
@@ -704,7 +956,12 @@ class RBMReportGenerator:
                     {gif_section}
                 </div>
                 {weights_flow_section}
-                {traversal_section}
+                <div class="grid-3col">
+                    {traversal_section}
+                    {pipeline_section}
+                    {cd_section}
+                    {contribution_section}
+                </div>
 
                 <h2 id="samples">Individual Sample Inspection</h2>
                 {sample_html}
