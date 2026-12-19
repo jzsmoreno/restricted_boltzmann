@@ -1,5 +1,56 @@
+import json
 import os
 from typing import Any, List, Optional, Tuple, Union
+
+
+def _to_ascii_safe_path(path: str) -> str:
+    """Convert a path to its 8.3 short (ASCII) form on Windows.
+
+    TensorFlow's file I/O uses narrow (ANSI) strings on Windows and fails
+    when directory paths contain non-ASCII characters. Converting to the
+    8.3 short path (e.g. ``JOSEMO~1`` instead of ``José Moreno``) avoids
+    this problem. The original path is returned unchanged on non-Windows
+    systems, or when no short path can be resolved.
+
+    Parameters
+    ----------
+    path : `str`
+        Original file or directory path.
+
+    Returns
+    -------
+    safe_path : `str`
+        An ASCII-safe equivalent of the path, or the original path if no
+        conversion was possible.
+    """
+    if os.name != "nt" or not path:
+        return path
+    try:
+        import ctypes
+
+        # Always work with an absolute path: GetShortPathNameW can return
+        # broken relative results for relative inputs (e.g. only converting
+        # the last component while leaving the non-ASCII parent unresolved).
+        abs_path = os.path.abspath(path)
+
+        # GetShortPathNameW requires the path to exist; if the last
+        # component is not created yet, convert the nearest existing
+        # ancestor (recursively) and re-append the missing components.
+        if not os.path.exists(abs_path):
+            parent = os.path.dirname(abs_path)
+            if parent and parent != abs_path:
+                return os.path.join(_to_ascii_safe_path(parent), os.path.basename(abs_path))
+            return abs_path
+
+        buf = ctypes.create_unicode_buffer(4096)
+        result = ctypes.windll.kernel32.GetShortPathNameW(abs_path, buf, len(buf))
+        if result == 0 or not buf.value:
+            # No 8.3 name available (e.g. 8.3 generation disabled on volume)
+            return abs_path
+        return buf.value
+    except (OSError, AttributeError, ValueError):
+        return path
+
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -10,17 +61,17 @@ from sklearn.model_selection import train_test_split
 
 
 class RestrictedBoltzmann:
-    """A class that implements a Restricted Boltzmann Machine"""
+    """A class that implements a Restricted Boltzmann Machine."""
 
     def __init__(self) -> None:
-        self.vb: Optional[Union[tf.Variable, None]] = None
-        self.hb: Optional[Union[tf.Variable, None]] = None
-        self.W: Optional[Union[tf.Variable, None]] = None
-        self.hidden_units: Optional[Union[int, None]] = None
-        self.visible_units: Optional[Union[int, None]] = None
+        self.vb: Optional[tf.Variable] = None
+        self.hb: Optional[tf.Variable] = None
+        self.W: Optional[tf.Variable] = None
+        self.hidden_units: Optional[int] = None
+        self.visible_units: Optional[int] = None
 
     def _sigmoid(self, x: Union[tf.Tensor, np.ndarray]) -> tf.Tensor:
-        """Computes the sigmoid function.
+        """Compute the sigmoid function.
 
         Parameters
         ----------
@@ -35,7 +86,7 @@ class RestrictedBoltzmann:
         return tf.nn.sigmoid(x)
 
     def _sample_h_given_v(self, v: Union[tf.Tensor, np.ndarray]) -> tf.Tensor:
-        """Samples hidden units given visible units.
+        """Sample hidden units given visible units.
 
         Parameters
         ----------
@@ -45,7 +96,9 @@ class RestrictedBoltzmann:
         Returns
         -------
         h_samples : `tf.Tensor`
-            Sampled hidden unit activations (binary).
+            Hidden unit activation probabilities. Note that soft sampling is
+            used: units whose probability exceeds a random draw keep their
+            probability value instead of a hard 0/1 decision.
         """
         probabilities = self._sigmoid(tf.matmul(v, self.W) + self.hb)
         # Use soft sampling to reduce sparsity - return probability values instead of hard binary decisions
@@ -57,7 +110,7 @@ class RestrictedBoltzmann:
         )
 
     def _sample_v_given_h(self, h: Union[tf.Tensor, np.ndarray]) -> tf.Tensor:
-        """Samples visible units given hidden units.
+        """Sample visible units given hidden units.
 
         Parameters
         ----------
@@ -67,7 +120,9 @@ class RestrictedBoltzmann:
         Returns
         -------
         v_samples : `tf.Tensor`
-            Sampled visible unit activations (binary).
+            Visible unit activation probabilities. Note that soft sampling is
+            used: units whose probability exceeds a random draw keep their
+            probability value instead of a hard 0/1 decision.
         """
         probabilities = self._sigmoid(tf.matmul(h, tf.transpose(self.W)) + self.vb)
         # Use soft sampling to reduce sparsity - return probability values instead of hard binary decisions
@@ -79,7 +134,7 @@ class RestrictedBoltzmann:
         )
 
     def _compute_free_energy(self, v: Union[tf.Tensor, np.ndarray]) -> tf.Tensor:
-        """Computes the free energy of the visible units.
+        """Compute the free energy of the visible units.
 
         Parameters
         ----------
@@ -99,14 +154,17 @@ class RestrictedBoltzmann:
         return -vb_term - hidden_term
 
     def _contrastive_divergence(
-        self, v0: Union[tf.Tensor, np.ndarray]
+        self, v0: Union[tf.Tensor, np.ndarray], cd_k: int = 1
     ) -> Tuple[tf.Tensor, tf.Tensor, tf.Tensor]:
-        """Performs contrastive divergence learning step.
+        """Perform contrastive divergence learning step.
 
         Parameters
         ----------
         v0 : `tf.Tensor` or `np.ndarray`
             Initial visible unit activations (training data batch).
+        cd_k : `int`, optional
+            Number of Gibbs sampling steps for the negative phase
+            (default: 1, as in standard CD-1).
 
         Returns
         -------
@@ -120,7 +178,7 @@ class RestrictedBoltzmann:
         h0 = self._sample_h_given_v(v0)
         vk = v0  # Start with the original data
         hk = None
-        for _ in range(1):  # Typically k=1 is used
+        for _ in range(cd_k):  # k Gibbs steps (k=1 is standard)
             hk = self._sample_h_given_v(vk)
             vk = self._sample_v_given_h(hk)
 
@@ -137,7 +195,7 @@ class RestrictedBoltzmann:
         original_data: Union[tf.Tensor, np.ndarray],
         reconstructed_data: Union[tf.Tensor, np.ndarray],
     ) -> float:
-        """Computes the reconstruction accuracy between original and reconstructed data.
+        """Compute the reconstruction accuracy between original and reconstructed data.
 
         Parameters
         ----------
@@ -149,12 +207,50 @@ class RestrictedBoltzmann:
         Returns
         -------
         accuracy : `float`
-            The reconstruction accuracy as a fraction of correct predictions.
+            The reconstruction accuracy as a fraction of correctly
+            reconstructed binary units.
         """
-        # Assuming binary data
+        # Binarize original and reconstructed data so that continuous
+        # (soft) reconstruction probabilities can be compared fairly.
+        original_binary = tf.cast(tf.greater_equal(original_data, 0.5), tf.float32)
+        reconstructed_binary = tf.cast(tf.greater_equal(reconstructed_data, 0.5), tf.float32)
         return tf.reduce_mean(
-            tf.cast(tf.equal(original_data, reconstructed_data), tf.float32)
+            tf.cast(tf.equal(original_binary, reconstructed_binary), tf.float32)
         ).numpy()
+
+    def reconstruct(self, data: np.ndarray) -> np.ndarray:
+        """Reconstruct visible unit states from their hidden representation.
+
+        The visible data is encoded to hidden probabilities, then decoded
+        back to visible probabilities, which is the standard one-step
+        Gibbs reconstruction of an RBM.
+
+        Parameters
+        ----------
+        data : `np.ndarray`
+            Visible unit states of shape (n_samples, visible_units).
+
+        Returns
+        -------
+        reconstructed : `np.ndarray`
+            Reconstructed visible unit probabilities of the same shape.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been trained yet.
+        """
+        if self.W is None:
+            raise RuntimeError("Model has not been initialized yet. Call train() first.")
+        if data.shape[1] != self.W.shape[0]:
+            raise ValueError(
+                f"data has {data.shape[1]} features but the model expects "
+                f"{self.W.shape[0]}. Pass the same data the model was trained on."
+            )
+        v = tf.cast(data, tf.float32)
+        h_prob = tf.sigmoid(tf.matmul(v, self.W) + self.hb)
+        v_rec = tf.sigmoid(tf.matmul(h_prob, tf.transpose(self.W)) + self.vb)
+        return v_rec.numpy()
 
     def get_hidden_activations(
         self, data: Union[List[List[float]], tf.Tensor, np.ndarray]
@@ -175,6 +271,64 @@ class RestrictedBoltzmann:
             data = tf.convert_to_tensor(data, dtype=tf.float32)
         return self._sigmoid(tf.matmul(data, self.W) + self.hb).numpy()
 
+    def transform(self, data: Union[List[List[float]], tf.Tensor, np.ndarray]) -> np.ndarray:
+        """Encode input data into hidden unit activation probabilities.
+
+        Alias of :meth:`get_hidden_activations`, following the common
+        ``transform`` naming convention for feature extractors.
+
+        Parameters
+        ----------
+        data : `list` or `tf.Tensor` or `np.ndarray`
+            Input data as a list of lists, TensorFlow tensor or NumPy array.
+
+        Returns
+        -------
+        activations : `np.ndarray`
+            Hidden layer activation values for each sample.
+        """
+        return self.get_hidden_activations(data)
+
+    def sample(
+        self, n_samples: int = 1, n_steps: int = 10, seed: Optional[int] = None
+    ) -> np.ndarray:
+        """Generate binary samples of the visible units using Gibbs sampling.
+
+        Starts from random binary visible states and alternates hidden and
+        visible Gibbs steps to draw new samples from the model distribution.
+
+        Parameters
+        ----------
+        n_samples : `int`, optional
+            Number of samples to generate (default: 1).
+        n_steps : `int`, optional
+            Number of Gibbs sampling steps (default: 10).
+        seed : `int`, optional
+            Random seed for reproducible sampling (default: None).
+
+        Returns
+        -------
+        samples : `np.ndarray`
+            Generated binary samples of shape (n_samples, visible_units).
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been initialized yet.
+        """
+        if self.W is None or self.vb is None or self.hb is None:
+            raise RuntimeError("Model has not been initialized yet. Call train() first.")
+        if seed is not None:
+            tf.random.set_seed(seed)
+        # Start from random binary visible states
+        v = tf.cast(tf.random.uniform((n_samples, self.visible_units)) < 0.5, tf.float32)
+        for _ in range(n_steps):
+            h_prob = self._sigmoid(tf.matmul(v, self.W) + self.hb)
+            h = tf.cast(tf.random.uniform(tf.shape(h_prob)) < h_prob, tf.float32)
+            v_prob = self._sigmoid(tf.matmul(h, tf.transpose(self.W)) + self.vb)
+            v = tf.cast(tf.random.uniform(tf.shape(v_prob)) < v_prob, tf.float32)
+        return v.numpy()
+
     def train(
         self,
         data: Union[List[List[float]], tf.Tensor, np.ndarray],
@@ -190,6 +344,8 @@ class RestrictedBoltzmann:
         decay_rate: float = 0.95,
         l2_regularization: float = 1e-6,
         diversity_regularization: float = 1e-6,
+        random_state: int = 42,
+        seed: Optional[int] = None,
     ) -> None:
         """Trains the Restricted Boltzmann Machine on the provided data.
 
@@ -221,6 +377,11 @@ class RestrictedBoltzmann:
             L2 regularization strength to reduce sparsity (default: 1e-6).
         diversity_regularization : `float`, optional
             Diversity regularization strength to reduce feature redundancy (default: 1e-6).
+        random_state : `int`, optional
+            Seed for the train/test split (default: 42).
+        seed : `int`, optional
+            Random seed for weight initialization and sampling, making the
+            training reproducible (default: None).
 
         Returns
         -------
@@ -230,8 +391,6 @@ class RestrictedBoltzmann:
         ------
         ValueError
             If hidden_units <= 0, visible_units <= 0, or data is empty.
-        RuntimeError
-            If called on an already initialized model without proper weight handling.
         """
         # Input validation
         if hidden_units <= 0:
@@ -253,8 +412,14 @@ class RestrictedBoltzmann:
                 f"Data dimension ({data.shape[1]}) does not match visible_units ({visible_units})"
             )
 
+        if seed is not None:
+            np.random.seed(seed)
+            tf.random.set_seed(seed)
+
         # Split the dataset into train and test sets
-        train_data, test_data = train_test_split(data, test_size=test_size, random_state=42)
+        train_data, test_data = train_test_split(
+            data, test_size=test_size, random_state=random_state
+        )
         train_dataset = (
             tf.data.Dataset.from_tensor_slices(train_data)
             .shuffle(buffer_size=len(train_data))
@@ -294,11 +459,15 @@ class RestrictedBoltzmann:
                 l2_penalty = l2_regularization * self.W
 
                 # Apply diversity regularization to reduce feature redundancy
-                diversity_penalty = self.apply_diversity_regularization(diversity_regularization)
+                with tf.GradientTape() as tape:
+                    tape.watch(self.W)
+                    diversity_penalty = self.apply_diversity_regularization(
+                        diversity_regularization
+                    )
+                diversity_grad = tape.gradient(diversity_penalty, self.W)
 
                 # Combine both penalties for weight updates
-                total_penalty = l2_penalty + diversity_penalty
-                self.W.assign_add(alpha * (w_grad - total_penalty))
+                self.W.assign_add(alpha * (w_grad - l2_penalty - diversity_grad))
                 self.vb.assign_add(alpha * vb_grad)
                 self.hb.assign_add(alpha * hb_grad)
 
@@ -355,10 +524,10 @@ class RestrictedBoltzmann:
             if test_error < best_test_error:
                 best_test_error = test_error
                 patience_counter = 0
-                # Decay the learning rate for the next epoch
-                alpha *= decay_rate
             else:
                 patience_counter += 1
+                # Decay the learning rate when training stagnates
+                alpha *= decay_rate
 
             if patience_counter >= early_stopping_patience:
                 print(f"Early stopping at epoch {epoch + 1}")
@@ -380,6 +549,9 @@ class RestrictedBoltzmann:
         test_size: float = 0.2,
         warm_start: bool = False,
         warm_start_variation: float = 0.05,
+        random_state: int = 42,
+        seed: Optional[int] = None,
+        max_fitness_samples: int = 200,
     ) -> None:
         """Trains the Restricted Boltzmann Machine using a genetic algorithm.
 
@@ -427,6 +599,14 @@ class RestrictedBoltzmann:
         warm_start_variation : `float`, optional
             Standard deviation of the Gaussian noise added to the current
             weights when ``warm_start=True`` (default: 0.05).
+        random_state : `int`, optional
+            Seed for the train/validation split (default: 42).
+        seed : `int`, optional
+            Random seed for the population initialization and evolution,
+            making the search reproducible (default: None).
+        max_fitness_samples : `int`, optional
+            Maximum number of validation samples used for fitness evaluation
+            (default: 200).
 
         Returns
         -------
@@ -465,11 +645,15 @@ class RestrictedBoltzmann:
                 f"Data dimension ({data.shape[1]}) does not match visible_units ({visible_units})"
             )
 
+        if seed is not None:
+            np.random.seed(seed)
+
         # Split the dataset into train and validation sets
-        train_data, val_data = train_test_split(data, test_size=test_size, random_state=42)
+        train_data, val_data = train_test_split(
+            data, test_size=test_size, random_state=random_state
+        )
 
         # Use a bounded subset of validation data for fitness evaluation for speed
-        max_fitness_samples = 200
         val_subset = val_data[:max_fitness_samples]
 
         def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -477,14 +661,14 @@ class RestrictedBoltzmann:
             return 1.0 / (1.0 + np.exp(-x))
 
         def _random_individual() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-            """Creates a random individual encoding (W, vb, hb)."""
+            """Create a random individual encoding (W, vb, hb)."""
             W = np.random.randn(visible_units, hidden_units).astype(np.float32) * 0.2
             vb = np.ones(visible_units, dtype=np.float32) * 1e-6
             hb = np.ones(hidden_units, dtype=np.float32) * 1e-6
             return (W, vb, hb)
 
         def _warm_start_individual() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-            """Creates an individual by reusing the current model weights with
+            """Create an individual by reusing the current model weights with
             a small Gaussian variation added to each parameter.
 
             Returns
@@ -509,15 +693,15 @@ class RestrictedBoltzmann:
             )
             return (W, vb, hb)
 
-        def _fitness(individual: Tuple[np.ndarray, np.ndarray, np.ndarray]) -> float:
-            """Computes fitness as the inverse of reconstruction error."""
-            W, vb, hb = individual
-            # Temporarily assign individual's weights to the model
-            self.W = tf.Variable(W)
-            self.vb = tf.Variable(vb)
-            self.hb = tf.Variable(hb)
-            v_recon = self._sample_v_given_h(self._sample_h_given_v(val_subset))
-            error = tf.reduce_mean(tf.square(val_subset - v_recon)).numpy()
+        def _fitness(W: np.ndarray, vb: np.ndarray, hb: np.ndarray) -> float:
+            """Compute fitness as the inverse of reconstruction error.
+
+            Evaluated with numpy to avoid creating TensorFlow variables for
+            every individual.
+            """
+            h = 1.0 / (1.0 + np.exp(-(val_subset @ W + hb)))
+            v_recon = 1.0 / (1.0 + np.exp(-(h @ W.T + vb)))
+            error = np.mean(np.square(val_subset - v_recon))
             return 1.0 / (1.0 + error)
 
         def _tournament_select(
@@ -525,7 +709,7 @@ class RestrictedBoltzmann:
             fitnesses: np.ndarray,
             k: int,
         ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-            """Selects the fittest individual from a random tournament."""
+            """Select the fittest individual from a random tournament."""
             idx = np.random.choice(len(population), size=k, replace=False)
             best = idx[np.argmax(fitnesses[idx])]
             return population[best]
@@ -547,7 +731,7 @@ class RestrictedBoltzmann:
         def _mutate(
             individual: Tuple[np.ndarray, np.ndarray, np.ndarray],
         ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-            """Applies Gaussian mutation to each gene with probability mutation_rate."""
+            """Apply Gaussian mutation to each gene with probability mutation_rate."""
             W, vb, hb = individual
             W = (
                 W
@@ -593,7 +777,7 @@ class RestrictedBoltzmann:
         avg_fitness_history = []
 
         for gen in range(generations):
-            fitnesses = np.array([_fitness(ind) for ind in population])
+            fitnesses = np.array([_fitness(*ind) for ind in population])
             best_fitness = float(np.max(fitnesses))
             avg_fitness = float(np.mean(fitnesses))
             best_fitness_history.append(best_fitness)
@@ -637,7 +821,7 @@ class RestrictedBoltzmann:
             population = new_population
 
         # Assign the fittest individual to the model
-        final_fitnesses = np.array([_fitness(ind) for ind in population])
+        final_fitnesses = np.array([_fitness(*ind) for ind in population])
         best_idx = int(np.argmax(final_fitnesses))
         best_W, best_vb, best_hb = population[best_idx]
 
@@ -658,26 +842,66 @@ class RestrictedBoltzmann:
         checkpoint_dir : `str`
             Directory path where the model checkpoint will be saved.
         """
+        if self.W is None or self.vb is None or self.hb is None:
+            raise RuntimeError("Model has not been initialized yet. Call train() first.")
+        # Create the directory first (Python handles Unicode paths fine),
+        # then convert to an ASCII-safe short path for TensorFlow, which
+        # cannot write to paths with non-ASCII characters on Windows.
+        os.makedirs(os.path.abspath(checkpoint_dir), exist_ok=True)
+        checkpoint_dir = _to_ascii_safe_path(checkpoint_dir)
         checkpoint = tf.train.Checkpoint(W=self.W, vb=self.vb, hb=self.hb)
         checkpoint_prefix = os.path.join(checkpoint_dir, "ckpt")
         checkpoint.save(file_prefix=checkpoint_prefix)
+        # Save architecture metadata so load_model can infer the dimensions
+        meta = {
+            "hidden_units": int(self.hb.shape[0]),
+            "visible_units": int(self.vb.shape[0]),
+        }
+        with open(os.path.join(checkpoint_dir, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f)
 
-    def load_model(self, checkpoint_dir: str, hidden_units: int, visible_units: int) -> None:
+    def load_model(
+        self,
+        checkpoint_dir: str,
+        hidden_units: Optional[int] = None,
+        visible_units: Optional[int] = None,
+    ) -> None:
         """Load the model's weights and biases from a checkpoint directory.
 
         Parameters
         ----------
         checkpoint_dir : `str`
             Directory path containing the saved model checkpoint.
-        hidden_units : `int`
+        hidden_units : `int`, optional
             Number of hidden units in the RBM (must match original training).
-        visible_units : `int`
+            If omitted, the dimensions are read from the ``meta.json`` file
+            saved by :meth:`save_model`.
+        visible_units : `int`, optional
             Number of visible units (must match original training).
+            If omitted, the dimensions are read from ``meta.json``.
 
         Returns
         -------
         None
+
+        Raises
+        ------
+        ValueError
+            If dimensions are not provided and no metadata file is found.
         """
+        checkpoint_dir = _to_ascii_safe_path(checkpoint_dir)
+        if hidden_units is None or visible_units is None:
+            meta_path = os.path.join(checkpoint_dir, "meta.json")
+            if not os.path.exists(meta_path):
+                raise ValueError(
+                    "hidden_units and visible_units are required when the "
+                    "checkpoint was not saved with save_model() or has no "
+                    "meta.json file."
+                )
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+            hidden_units = hidden_units if hidden_units is not None else meta["hidden_units"]
+            visible_units = visible_units if visible_units is not None else meta["visible_units"]
         self.hidden_units = hidden_units
         self.visible_units = visible_units
         checkpoint = tf.train.Checkpoint(
@@ -702,7 +926,8 @@ class RestrictedBoltzmann:
         Returns
         -------
         predictions : `np.ndarray`
-            Predicted visible unit activations (binary) for each sample.
+            Predicted visible unit activation probabilities (values between
+            0 and 1) for each sample.
         """
         if not isinstance(data, tf.Tensor):
             data = tf.convert_to_tensor(data, dtype=tf.float32)
@@ -729,7 +954,7 @@ class RestrictedBoltzmann:
         ).numpy()
 
     def summary(self) -> None:
-        """Prints a detailed summary of the model architecture and parameters.
+        """Print a detailed summary of the model architecture and parameters.
 
         Displays layer types, shapes, parameter counts, and total model size.
         Prints "Model has not been initialized yet." if weights are not set.
@@ -777,7 +1002,7 @@ class RestrictedBoltzmann:
         print("=" * 50)
 
     def plot_distributions(self, title: str = "Distributions of Weights and Biases") -> None:
-        """Plots histograms of weights and biases distributions.
+        """Plot histograms of weights and biases distributions.
 
         Parameters
         ----------
@@ -811,7 +1036,7 @@ class RestrictedBoltzmann:
         plt.show()
 
     def apply_diversity_regularization(self, regularization_strength: float = 1e-6) -> tf.Tensor:
-        """Applies diversity regularization to encourage different hidden units to learn different features.
+        """Apply diversity regularization to encourage different hidden units to learn different features.
 
         Adds a penalty term that discourages hidden units from having similar activation patterns.
 
@@ -825,34 +1050,31 @@ class RestrictedBoltzmann:
         diversity_penalty : `tf.Tensor`
             The computed diversity regularization penalty for use in training loss.
         """
-        if self.W is None or self.hb is None:
+        if self.W is None:
             return tf.constant(0.0)
-        sample_size = min(100, self.visible_units * 2)
-        sample_data = np.random.randn(sample_size, self.visible_units).astype(np.float32)
-        hidden_activations = self._sigmoid(tf.matmul(sample_data, self.W) + self.hb)
-        n_hidden = hidden_activations.shape[1]
-        X = tf.transpose(hidden_activations)  # shape [features, batch_size]
+        n_hidden = self.W.shape[1]
+        if n_hidden < 2:
+            return tf.constant(0.0)
 
-        mean_X = tf.reduce_mean(X, axis=1, keepdims=True)
-        X_centered = X - mean_X
-        std_X = tf.math.reduce_std(X, axis=1, keepdims=True)
-        corr_matrix = tf.matmul(X_centered / std_X, X_centered / std_X, transpose_b=True) / (
-            X.shape[1] - 1
-        )
+        # Diversity penalty computed directly from W (deterministic and cheap):
+        # normalize the weight columns and sum the absolute values of the
+        # off-diagonal entries of their Gram matrix, which measures how
+        # redundant the hidden units' preferred features are.
+        col_norms = tf.norm(self.W, axis=0, keepdims=True) + 1e-8
+        W_normalized = self.W / col_norms
+        corr_matrix = tf.matmul(W_normalized, W_normalized, transpose_a=True)
 
-        # Diversity penalty: encourage low correlation between hidden units
-        # Sum of absolute off-diagonal correlations (excluding diagonal which is 1.0)
-        mask = ~tf.eye(n_hidden, dtype=tf.bool)
+        mask = 1.0 - tf.eye(n_hidden, dtype=tf.float32)
         diversity_penalty = (
             regularization_strength
-            * tf.reduce_sum(tf.abs(corr_matrix * tf.cast(mask, tf.float32)))
+            * tf.reduce_sum(tf.abs(corr_matrix) * mask)
             / (n_hidden * (n_hidden - 1))
         )
 
         return diversity_penalty
 
     def summarize_statistics(self) -> None:
-        """Prints summary statistics for weights and biases.
+        """Print summary statistics for weights and biases.
 
         Displays mean, standard deviation, and sparsity metrics for each component.
         Prints a formatted table with statistical summaries of the model parameters.
